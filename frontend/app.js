@@ -27,12 +27,36 @@ async function api(path, options = {}) {
   return body;
 }
 
-/* ---------- Safe DOM rendering (no innerHTML with dynamic data) ---------- */
+/* ---------- Safe DOM rendering with text nodes ---------- */
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
+  if (/^(Searching…|Loading runs…|Reading the log and the related code…)$/.test(text || "")) {
+    node.classList.add("loading-message");
+    node.setAttribute("aria-busy", "true");
+    const label = document.createElement("span");
+    label.className = "sr-only";
+    label.textContent = text;
+    node.replaceChildren(label);
+  }
   return node;
+}
+
+function icon(name) {
+  const paths = {
+    file: "M14 2H5v20h14V7Z M14 2v6h5 M8 12h8 M8 16h6",
+    assistant: "M12 3v3 M9 3h6 M4 8h16v12H4Z M1 12v4 M23 12v4 M8 12h1 M15 12h1 M8 16h8",
+  };
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "icon icon-" + name);
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", paths[name] || paths.file);
+  svg.appendChild(path);
+  return svg;
 }
 
 const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\s]+:\d+-\d+\])/g;
@@ -46,6 +70,11 @@ function renderInline(parent, text) {
       parent.appendChild(el("strong", null, part.slice(2, -2)));
     } else if (/^\[[^\]\s]+:\d+-\d+\]$/.test(part)) {
       const cite = el("span", "cite", part);
+      cite.setAttribute("role", "button");
+      cite.tabIndex = 0;
+      cite.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); cite.click(); }
+      });
       cite.addEventListener("click", () => flashSource(part.slice(1, -1), parent));
       parent.appendChild(cite);
     } else {
@@ -89,6 +118,7 @@ function renderSource(source) {
   const box = el("div", "source");
   box.dataset.label = source.label;
   const head = el("div", "source-head");
+  head.appendChild(icon("file"));
   head.appendChild(el("strong", null, source.label));
   (source.found_by || []).forEach((name) => head.appendChild(el("span", "chip" + (name === "exact" ? " exact" : ""), name)));
   box.appendChild(head);
@@ -105,6 +135,12 @@ function renderRepos() {
   $("repo-empty").hidden = state.repos.length > 0;
   state.repos.forEach((repo) => {
     const item = el("li", "repo-item" + (repo.id === state.selectedId ? " selected" : ""));
+    item.setAttribute("role", "button");
+    item.setAttribute("aria-pressed", String(repo.id === state.selectedId));
+    item.tabIndex = 0;
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); item.click(); }
+    });
     item.appendChild(el("span", "repo-name", repo.owner + "/" + repo.name));
     item.appendChild(el("span", "badge " + repo.status, repo.status));
     item.addEventListener("click", () => selectRepo(repo.id));
@@ -161,6 +197,7 @@ $("repo-form").addEventListener("submit", async (event) => {
   const error = $("repo-error");
   error.hidden = true;
   $("repo-submit").disabled = true;
+  $("repo-submit").setAttribute("aria-busy", "true");
   try {
     const repo = await api("/api/repos", { method: "POST", body: JSON.stringify({ url: $("repo-url").value.trim() }) });
     state.selectedId = repo.id;
@@ -171,6 +208,7 @@ $("repo-form").addEventListener("submit", async (event) => {
     error.hidden = false;
   } finally {
     $("repo-submit").disabled = false;
+    $("repo-submit").setAttribute("aria-busy", "false");
   }
 });
 
@@ -178,6 +216,7 @@ $("repo-form").addEventListener("submit", async (event) => {
 function addMessage(role, text) {
   const bubble = el("div", "msg " + role);
   if (role === "user") bubble.textContent = text; else renderRichText(bubble, text);
+  if (role !== "user") bubble.prepend(icon("assistant"));
   $("messages").appendChild(bubble);
   $("messages").scrollTop = $("messages").scrollHeight;
   return bubble;
@@ -189,7 +228,10 @@ async function ask(question) {
   addMessage("user", question);
   const pending = addMessage("bot", "Searching the code and thinking…");
   pending.classList.add("pending");
+  pending.querySelectorAll("p").forEach((paragraph) => paragraph.classList.add("sr-only"));
+  pending.setAttribute("aria-busy", "true");
   $("chat-submit").disabled = true;
+  $("chat-submit").setAttribute("aria-busy", "true");
   try {
     const result = await api("/api/repos/" + encodeURIComponent(repo.id) + "/chat", {
       method: "POST",
@@ -198,6 +240,7 @@ async function ask(question) {
     pending.replaceChildren();
     pending.classList.remove("pending");
     renderRichText(pending, result.answer);
+    pending.prepend(icon("assistant"));
     if (result.sources.length) {
       const details = el("details", "sources");
       details.appendChild(el("summary", null, "Sources (" + result.sources.length + ")"));
@@ -210,6 +253,8 @@ async function ask(question) {
     pending.textContent = "Error: " + err.message;
   } finally {
     $("chat-submit").disabled = false;
+    $("chat-submit").setAttribute("aria-busy", "false");
+    pending.setAttribute("aria-busy", "false");
     $("messages").scrollTop = $("messages").scrollHeight;
   }
 }
@@ -246,6 +291,7 @@ $("search-form").addEventListener("submit", async (event) => {
     hits.forEach((hit) => {
       const card = el("div", "result");
       const head = el("div", "source-head");
+      head.appendChild(icon("file"));
       head.appendChild(el("strong", null, hit.label));
       if (hit.symbols) head.appendChild(el("span", "chip", hit.symbols));
       hit.found_by.forEach((name) => head.appendChild(el("span", "chip" + (name === "exact" ? " exact" : ""), name)));
@@ -262,10 +308,32 @@ $("search-form").addEventListener("submit", async (event) => {
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => {
     state.mode = tab.dataset.mode;
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+    document.querySelectorAll(".tab").forEach((t) => {
+      t.classList.toggle("active", t === tab);
+      t.setAttribute("aria-selected", String(t === tab));
+      t.tabIndex = t === tab ? 0 : -1;
+    });
+    if (["dashboard", "pipeline"].includes(state.mode)) {
+      $("pipeline-panel").setAttribute("aria-labelledby", tab.id);
+    }
     updatePanels();
   });
+  tab.addEventListener("keydown", (event) => {
+    const tabs = [...document.querySelectorAll(".tab")];
+    const index = tabs.indexOf(tab);
+    const target = {
+      ArrowRight: tabs[(index + 1) % tabs.length],
+      ArrowLeft: tabs[(index + tabs.length - 1) % tabs.length],
+      Home: tabs[0], End: tabs[tabs.length - 1],
+    }[event.key];
+    if (target) { event.preventDefault(); target.focus(); target.click(); }
+  });
 });
+
+// A layout wrapper gives the existing native filter a consistent inset chevron.
+const languageControl = el("div", "select-control");
+$("search-language").before(languageControl);
+languageControl.appendChild($("search-language"));
 
 async function init() {
   try {
