@@ -110,16 +110,17 @@ setTimeout(async () => {
     assert.equal(intervalDelay, 15000);
     await intervalCallbacks[0]();
     assert.equal(summaryRequests.length, 2, "dashboard timer should refresh the summary");
-    window.state.mode = "pipeline";
-    window.updatePanels();
-    assert.match(window.document.getElementById("pipeline-panel").textContent, /CI\/CD pipeline/);
-    assert.doesNotMatch(window.document.getElementById("pipeline-panel").textContent, /Quality score/);
+    // Seed the response before switching tabs: loadRuns starts during updatePanels.
     runItems = [
       { run_id: 16, run_number: 16, name: "CI", status: "completed", conclusion: "success" },
       { run_id: 15, run_number: 15, name: "CI", status: "completed", conclusion: "success" },
       { run_id: 14, run_number: 14, name: "CI", status: "completed", conclusion: "success" },
       { run_id: 13, run_number: 3, name: "Team approval gate", status: "completed", conclusion: "success" },
     ];
+    window.state.mode = "pipeline";
+    window.updatePanels();
+    assert.match(window.document.getElementById("pipeline-panel").textContent, /CI\/CD pipeline/);
+    assert.doesNotMatch(window.document.getElementById("pipeline-panel").textContent, /Quality score/);
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.ok(runRequests.length >= 2, "switching from Dashboard to Pipeline should load the runs");
     const selector = window.document.querySelector('select[aria-label="Run security report"]');

@@ -147,6 +147,7 @@
     }
     const button = el("button", "primary", view.syncing ? "Syncing…" : "Sync from GitHub");
     button.disabled = view.syncing;
+    button.setAttribute("aria-busy", String(view.syncing));
     button.addEventListener("click", () => sync(view.repoId));
     right.appendChild(button);
     bar.appendChild(right);
@@ -320,8 +321,12 @@
         : "Loading runs…"));
     }
     view.runs.forEach((run) => list.appendChild(renderRun(run)));
+    panel.appendChild(list);
     if (state.mode === "pipeline") {
-      panel.appendChild(el("h3", null, "Security findings"));
+      const findings = el("section", "findings-card");
+      findings.appendChild(el("h3", null, "Security findings"));
+      const controls = el("div", "findings-controls");
+      const selectControl = el("div", "select-control");
       const selector = el("select"); selector.setAttribute("aria-label", "Run security report");
       const selectableRuns = view.runs.filter((run) => !/team approval gate/i.test(run.name || ""));
       selectableRuns.forEach((run) => {
@@ -334,15 +339,19 @@
         view.selectedRunId = selectableRuns.length ? selectableRuns[0].run_id : null;
         if (selector.options.length) selector.options[0].selected = true;
       }
-      panel.appendChild(selector);
+      selectControl.appendChild(selector);
+      controls.appendChild(selectControl);
       const selectedRunId = Number(view.selectedRunId);
       const loading = Boolean(view.loadingReports[selectedRunId]);
       const reportButton = el("button", "primary", loading ? "Loading findings…" : "Load security findings");
       reportButton.disabled = !view.selectedRunId || loading || !selectableRuns.length;
+      reportButton.setAttribute("aria-busy", String(loading));
       reportButton.addEventListener("click", () => loadReport(Number(view.selectedRunId)));
-      panel.appendChild(reportButton);
+      controls.appendChild(reportButton);
+      findings.appendChild(controls);
       const results = el("div", "security-results");
-      panel.appendChild(results);
+      findings.appendChild(results);
+      panel.appendChild(findings);
       const showReport = (runId) => {
         results.replaceChildren();
         const report = view.reports[runId];
@@ -360,6 +369,7 @@
         const runId = view.selectedRunId;
         reportButton.disabled = Boolean(view.loadingReports[runId]);
         reportButton.textContent = view.loadingReports[runId] ? "Loading findings…" : "Load security findings";
+        reportButton.setAttribute("aria-busy", String(Boolean(view.loadingReports[runId])));
         showReport(runId);
       });
       selector.addEventListener("blur", () => {
@@ -373,7 +383,6 @@
       });
       showReport(selectedRunId);
     }
-    panel.appendChild(list);
   }
 
   function renderDashboard() {
@@ -387,25 +396,40 @@
       card.appendChild(el("strong", null, value));
       if (extra) card.appendChild(el("p", "muted", extra));
       cards.appendChild(card);
+      return card;
     };
-    addCard("CI status", latest ? latest.conclusion || latest.status : "No data", source);
+    const statusCard = addCard("CI status", latest ? latest.conclusion || latest.status : "No data", source);
+    statusCard.classList.add("metric-status");
+    if (latest) statusCard.classList.add("status-" + (latest.conclusion || "running"));
     const tests = latest && latest.tests;
     const testValue = tests ? tests.passed + " passed / " + tests.failed + " failed" : "No data";
-    addCard("Tests", testValue, source);
+    const testsCard = addCard("Tests", testValue, source);
+    testsCard.classList.add("metric-tests");
     const coverageValue = latest && latest.parts.coverage !== null ? latest.coverage + "%" : "No data";
-    addCard("Coverage", coverageValue, source);
+    const coverageCard = addCard("Coverage", coverageValue, source);
+    coverageCard.classList.add("metric-coverage");
     const breakdown = latest
       ? "Security " + (latest.parts.security === null ? "No data" : latest.security)
         + " · coverage " + (latest.parts.coverage === null ? "No data" : latest.coverage + "%")
         + " · tests " + (latest.parts.tests === null ? "No data" : latest.test_pass_percent + "%")
       : "No reports are available";
-    addCard("Quality score", latest && latest.quality_score !== null ? String(latest.quality_score) : "No data", breakdown + " · " + source);
+    const qualityCard = addCard("Quality score", latest && latest.quality_score !== null ? String(latest.quality_score) : "No data", breakdown + " · " + source);
+    qualityCard.classList.add("metric-quality");
+    let securityCard;
     if (latest && latest.parts.security !== null) {
       const counts = latest.findings_by_severity;
-      addCard("Security", "Critical " + counts.critical + " · High " + counts.high + " · Medium " + counts.medium + " · Low " + counts.low, source);
+      securityCard = addCard("Security", "Critical " + counts.critical + " · High " + counts.high + " · Medium " + counts.medium + " · Low " + counts.low, source);
+      const legend = securityCard.querySelector("strong");
+      legend.replaceChildren();
+      ["critical", "high", "medium", "low"].forEach((severity, index) => {
+        if (index) legend.appendChild(document.createTextNode(" · "));
+        legend.appendChild(el("span", "severity-label severity-" + severity,
+          severity[0].toUpperCase() + severity.slice(1) + " " + counts[severity]));
+      });
     } else {
-      addCard("Security", "No data", source);
+      securityCard = addCard("Security", "No data", source);
     }
+    securityCard.classList.add("metric-security");
     panel.appendChild(cards);
     const scores = summary ? summary.last_10_scores : [];
     const namespace = "http://www.w3.org/2000/svg";
@@ -415,7 +439,37 @@
       if (text !== undefined) node.textContent = text;
       return node;
     };
+    // Decorative geometry uses the existing values; accessible labels remain unchanged.
+    const progress = (card, value) => {
+      const bar = svgNode("svg", { class: "metric-bar", viewBox: "0 0 100 6", preserveAspectRatio: "none", "aria-hidden": "true", focusable: "false" });
+      bar.appendChild(svgNode("rect", { class: "bar-track", width: 100, height: 6, rx: 3 }));
+      if (value !== null) bar.appendChild(svgNode("rect", { class: "bar-value", width: Math.max(0, Math.min(100, value)), height: 6, rx: 3 }));
+      card.appendChild(bar);
+    };
+    progress(testsCard, latest ? latest.parts.tests : null);
+    progress(coverageCard, latest ? latest.parts.coverage : null);
+    const gauge = svgNode("svg", { class: "quality-ring", viewBox: "0 0 120 120", "aria-hidden": "true", focusable: "false" });
+    gauge.appendChild(svgNode("circle", { class: "gauge-track", cx: 60, cy: 60, r: 50 }));
+    if (latest && latest.quality_score !== null) {
+      gauge.appendChild(svgNode("circle", { class: "gauge-value", cx: 60, cy: 60, r: 50,
+        pathLength: 100, "stroke-dasharray": latest.quality_score + " 100" }));
+    }
+    qualityCard.insertBefore(gauge, qualityCard.querySelector("p"));
+    if (latest && latest.parts.security !== null) {
+      const severityBar = svgNode("svg", { class: "metric-bar", viewBox: "0 0 100 6", preserveAspectRatio: "none", "aria-hidden": "true", focusable: "false" });
+      severityBar.appendChild(svgNode("rect", { class: "bar-track", width: 100, height: 6 }));
+      const counts = latest.findings_by_severity;
+      const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+      let offset = 0;
+      ["critical", "high", "medium", "low"].forEach((severity) => {
+        const width = total ? counts[severity] * 100 / total : 0;
+        severityBar.appendChild(svgNode("rect", { class: "severity-" + severity, x: offset, width, height: 6 }));
+        offset += width;
+      });
+      securityCard.appendChild(severityBar);
+    }
     const trend = svgNode("svg", { class: "score-trend", viewBox: "0 0 500 110", role: "img", "aria-label": "Quality score trend for recent runs" });
+    [16, 56, 96].forEach((y) => trend.appendChild(svgNode("line", { class: "trend-grid", x1: 28, y1: y, x2: 488, y2: y, "aria-hidden": "true" })));
     trend.appendChild(svgNode("text", { x: "2", y: "14", class: "trend-axis-label" }, "100"));
     trend.appendChild(svgNode("text", { x: "2", y: "104", class: "trend-axis-label" }, "0"));
     if (scores.length) {
@@ -438,7 +492,9 @@
         trend.appendChild(circle);
       });
     }
-    panel.appendChild(trend);
+    const trendCard = el("div", "trend-card");
+    trendCard.appendChild(trend);
+    panel.appendChild(trendCard);
   }
 
   function renderSecurity(report, runId) {
